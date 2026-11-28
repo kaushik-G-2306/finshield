@@ -12,6 +12,7 @@ import {
   SearchCheck,
   Clock,
   Sparkles,
+  X,
 } from 'lucide-react'
 import {
   formatCurrency,
@@ -22,15 +23,6 @@ import {
   parseAnalystBrief,
   parseSandboxMetrics,
 } from './utils/parseAudit'
-
-interface SampleCase {
-  id: string
-  title: string
-  risk_preview: string
-  context_note: string
-  image_file: string
-  csv_file: string
-}
 
 interface TriageResult {
   model: string
@@ -78,8 +70,6 @@ interface CaseRecord {
 
 export default function App() {
   const [apiKeyConfigured, setApiKeyConfigured] = useState<boolean | null>(null)
-  const [samples, setSamples] = useState<SampleCase[]>([])
-  const [selectedSampleId, setSelectedSampleId] = useState<string>('')
 
   const [caseTitle, setCaseTitle] = useState('')
   const [contextNote, setContextNote] = useState('')
@@ -95,7 +85,7 @@ export default function App() {
   const [loadingDecision, setLoadingDecision] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
 
-  const [analystName, setAnalystName] = useState('Kaushik G')
+  const [analystName, setAnalystName] = useState('Ops Analyst')
   const [rationale, setRationale] = useState('')
   const [showTechLogs, setShowTechLogs] = useState(false)
 
@@ -104,15 +94,6 @@ export default function App() {
       .then((r) => r.json())
       .then((data) => setApiKeyConfigured(Boolean(data.api_key_configured)))
       .catch(() => setApiKeyConfigured(false))
-
-    fetch('/api/samples')
-      .then((r) => r.json())
-      .then((data) => {
-        const list: SampleCase[] = data.samples || []
-        setSamples(list)
-        if (list.length > 0) applySample(list[0])
-      })
-      .catch(() => {})
 
     refreshCases()
   }, [])
@@ -124,21 +105,19 @@ export default function App() {
       .catch(() => {})
   }
 
-  function applySample(sample: SampleCase) {
-    setSelectedSampleId(sample.id)
-    setCaseTitle(sample.title)
-    setContextNote(sample.context_note)
-    setImageFile(null)
-    setCsvFile(null)
-    setImagePreviewUrl(`/api/samples/${sample.id}/image`)
-    setErrorMsg('')
-  }
-
   function onImageChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] || null
     setImageFile(file)
-    setSelectedSampleId('')
-    if (file) setImagePreviewUrl(URL.createObjectURL(file))
+    setImagePreviewUrl(file ? URL.createObjectURL(file) : '')
+  }
+
+  function clearImage() {
+    setImageFile(null)
+    setImagePreviewUrl('')
+  }
+
+  function clearCsv() {
+    setCsvFile(null)
   }
 
   async function parseJsonResponse(res: Response) {
@@ -162,7 +141,6 @@ export default function App() {
       const form = new FormData()
       form.append('case_title', caseTitle || 'Untitled Payment Review')
       form.append('context_note', contextNote)
-      if (selectedSampleId) form.append('sample_id', selectedSampleId)
       if (imageFile) form.append('image', imageFile)
       if (csvFile) form.append('ledger_csv', csvFile)
 
@@ -312,27 +290,15 @@ export default function App() {
               <span className="meta-chip">Step 1</span>
             </div>
 
-            <div className="preset-tabs">
-              {samples.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`preset-btn ${selectedSampleId === s.id ? 'selected' : ''}`}
-                  onClick={() => applySample(s)}
-                >
-                  <strong>{s.id.includes('tampered') ? 'Suspicious Wire' : 'Routine Invoice'}</strong>
-                  <span>{s.id.includes('tampered') ? 'High-risk sample' : 'Clean sample'}</span>
-                </button>
-              ))}
-            </div>
-
             <form onSubmit={handleRunTriage}>
-              <label className="field-label">Payment Name</label>
+              <label className="field-label" style={{ marginTop: 0 }}>
+                Payment Name
+              </label>
               <input
                 type="text"
                 value={caseTitle}
                 onChange={(e) => setCaseTitle(e.target.value)}
-                placeholder="e.g. Apex Logistics Wire"
+                placeholder="e.g. Nordic Supply Co — Wire Review"
                 required
               />
 
@@ -340,25 +306,64 @@ export default function App() {
               <textarea
                 value={contextNote}
                 onChange={(e) => setContextNote(e.target.value)}
-                placeholder="Paste the vendor email or payment note..."
+                placeholder="Paste the vendor email, payment request, or ops alert..."
                 required
               />
 
-              <div className="upload-row">
-                <label className="upload-box">
-                  <Upload size={15} />
-                  <span>{imageFile ? imageFile.name : 'Replace Receipt'}</span>
-                  <input type="file" accept="image/*" onChange={onImageChange} />
-                </label>
-                <label className="upload-box">
-                  <FileSpreadsheet size={15} />
-                  <span>{csvFile ? csvFile.name : 'Replace CSV'}</span>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
-                  />
-                </label>
+              <div className="upload-stack">
+                <div className={`upload-slot ${imageFile ? 'attached' : ''}`}>
+                  <label className="upload-trigger">
+                    <span className="upload-icon">
+                      <Upload size={15} />
+                    </span>
+                    <span className="upload-text">
+                      <span className="upload-title">Payment Receipt / Invoice</span>
+                      <span className="upload-filename" title={imageFile?.name || ''}>
+                        {imageFile ? imageFile.name : 'Click to upload PNG or JPG'}
+                      </span>
+                    </span>
+                    <input type="file" accept="image/*" onChange={onImageChange} />
+                  </label>
+                  {imageFile && (
+                    <button
+                      type="button"
+                      className="upload-clear"
+                      onClick={clearImage}
+                      aria-label="Remove receipt image"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+
+                <div className={`upload-slot ${csvFile ? 'attached' : ''}`}>
+                  <label className="upload-trigger">
+                    <span className="upload-icon">
+                      <FileSpreadsheet size={15} />
+                    </span>
+                    <span className="upload-text">
+                      <span className="upload-title">Transaction Ledger (CSV)</span>
+                      <span className="upload-filename" title={csvFile?.name || ''}>
+                        {csvFile ? csvFile.name : 'Click to upload account CSV'}
+                      </span>
+                    </span>
+                    <input
+                      type="file"
+                      accept=".csv,text/csv"
+                      onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                  {csvFile && (
+                    <button
+                      type="button"
+                      className="upload-clear"
+                      onClick={clearCsv}
+                      aria-label="Remove CSV file"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {imagePreviewUrl && (
@@ -428,8 +433,8 @@ export default function App() {
               <ShieldCheck size={38} color="#94a3b8" />
               <h3>Ready to screen a payment</h3>
               <p>
-                Pick a sample on the left or upload your own payment receipt and transaction CSV,
-                then click <strong>Check Payment Risk</strong> to start.
+                Upload a payment receipt and transaction CSV on the left, paste the alert note, and
+                click <strong>Check Payment Risk</strong> to start.
               </p>
             </section>
           ) : (

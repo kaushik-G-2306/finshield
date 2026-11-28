@@ -32,4 +32,4 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** and try the built-in **Suspicious Wire** or **Routine Invoice** demos—or upload your own payment receipt and transaction CSV.
+Open **http://localhost:5173** and upload any receipt + CSV pair from [`sample_data/`](./sample_data/SAMPLE_GUIDE.md) (or your own payment files) to run a live risk audit.
