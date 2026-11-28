@@ -12,6 +12,7 @@ import { GoogleGenAI } from '@google/genai'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SAMPLE_DIR = path.resolve(__dirname, '../backend/sample_data')
+const FRONTEND_DIST = path.resolve(__dirname, '../frontend/dist')
 
 dotenv.config({ path: path.resolve(__dirname, '../backend/.env') })
 
@@ -48,8 +49,13 @@ const SAMPLES = [
   },
 ]
 
-// SQLite audit database (built into Node v24)
-const db = new DatabaseSync(path.join(__dirname, 'finshield_audit.db'))
+// SQLite audit database (built into Node v24; uses /tmp on Cloud Run)
+const dbPath =
+  process.env.DB_PATH ||
+  (process.env.NODE_ENV === 'production'
+    ? path.join(os.tmpdir(), 'finshield_audit.db')
+    : path.join(__dirname, 'finshield_audit.db'))
+const db = new DatabaseSync(dbPath)
 db.exec(`
   CREATE TABLE IF NOT EXISTS cases (
     id TEXT PRIMARY KEY,
@@ -568,9 +574,19 @@ app.delete('/api/cases', (_req, res) => {
   res.json({ cleared: true })
 })
 
-const PORT = Number(process.env.PORT || 8000)
-const httpServer = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`FinShield Gemini 4 server running on http://127.0.0.1:${PORT}`)
+// Serve built React frontend in production (single-container Cloud Run deployment)
+if (fs.existsSync(FRONTEND_DIST)) {
+  app.use(express.static(FRONTEND_DIST))
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next()
+    res.sendFile(path.join(FRONTEND_DIST, 'index.html'))
+  })
+}
+
+const PORT = Number(process.env.PORT || (process.env.NODE_ENV === 'production' ? 8080 : 8000))
+const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1')
+const httpServer = app.listen(PORT, HOST, () => {
+  console.log(`FinShield Gemini 4 server running on http://${HOST}:${PORT}`)
 })
 httpServer.requestTimeout = 300000
 httpServer.headersTimeout = 305000

@@ -33,3 +33,15 @@ npm run dev
 ```
 
 Open **http://localhost:5173** and upload any receipt + CSV pair from [`sample_data/`](./sample_data/SAMPLE_GUIDE.md) (or your own payment files) to run a live risk audit.
+
+## Deploy to Google Cloud Run (Single Container)
+```bash
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com --quiet
+gcloud run deploy finshield \
+  --source . \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --timeout 300 \
+  --set-env-vars GEMINI_API_KEY="YOUR_GEMINI_API_KEY" \
+  --quiet
+```
