@@ -2,7 +2,7 @@
 
 > **Track:** Finance *(Automated risk modeling, fraud detection, and autonomous banking agents)*  
 > **Live Deployed App:** https://finshield-959087761074.us-central1.run.app  
-> **Demo Video (Public / Unlisted YouTube):** https://youtu.be/qqnKYbhTa-s  
+> **Demo Video (Public / Unlisted YouTube):** https://youtu.be/WMftlJoPR5s  
 > **Public GitHub Repository:** https://github.com/kaushik-G-2306/finshield
 
 ---
