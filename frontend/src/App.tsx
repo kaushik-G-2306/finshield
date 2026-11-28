@@ -13,6 +13,7 @@ import {
   Clock,
   Sparkles,
   X,
+  Trash2,
 } from 'lucide-react'
 import {
   formatCurrency,
@@ -88,6 +89,8 @@ export default function App() {
   const [analystName, setAnalystName] = useState('Ops Analyst')
   const [rationale, setRationale] = useState('')
   const [showTechLogs, setShowTechLogs] = useState(false)
+  const [recentExpanded, setRecentExpanded] = useState(true)
+  const [clearingCases, setClearingCases] = useState(false)
 
   useEffect(() => {
     fetch('/api/health')
@@ -118,6 +121,22 @@ export default function App() {
 
   function clearCsv() {
     setCsvFile(null)
+  }
+
+  async function handleClearCases() {
+    setErrorMsg('')
+    setClearingCases(true)
+    try {
+      const res = await fetch('/api/cases', { method: 'DELETE' })
+      await parseJsonResponse(res)
+      setCases([])
+      setActiveCase(null)
+      setShowTechLogs(false)
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not clear history')
+    } finally {
+      setClearingCases(false)
+    }
   }
 
   async function parseJsonResponse(res: Response) {
@@ -378,51 +397,80 @@ export default function App() {
           </section>
 
           <section className="card">
-            <div className="card-header">
-              <h2 className="card-title">Recent Reviews</h2>
-              <span className="meta-chip">{cases.length}</span>
-            </div>
-            {cases.length === 0 ? (
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
-                No payments checked yet.
-              </p>
-            ) : (
-              <div className="history-list">
-                {cases.slice(0, 6).map((c) => {
-                  const pct = c.triage ? Math.round(c.triage.is_fraud_or_tampered.probability * 100) : null
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={`history-item ${activeCase?.id === c.id ? 'active' : ''}`}
-                      onClick={() => {
-                        setActiveCase(c)
-                        setShowTechLogs(false)
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div className="history-title">{c.case_title}</div>
-                        <div className="history-meta">
-                          {c.id} • {formatDecision(c.human_decision)}
-                        </div>
-                      </div>
-                      {pct !== null && (
-                        <span
-                          className="meta-chip"
-                          style={{
-                            background: pct >= 65 ? 'var(--danger-bg)' : 'var(--ok-bg)',
-                            color: pct >= 65 ? 'var(--danger)' : 'var(--ok)',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {pct}% risk
-                        </span>
-                      )}
-                    </button>
-                  )
-                })}
+            <div className="card-header" style={{ marginBottom: recentExpanded ? 14 : 0 }}>
+              <h2 className="card-title">
+                Recent Reviews <span className="meta-chip">{cases.length}</span>
+              </h2>
+              <div className="history-controls">
+                {cases.length > 0 && (
+                  <button
+                    type="button"
+                    className="icon-action-btn danger"
+                    onClick={handleClearCases}
+                    disabled={clearingCases || loadingSandbox || loadingTriage}
+                    aria-label="Clear all recent reviews"
+                    title="Clear recent reviews"
+                  >
+                    <Trash2 size={13} />
+                    <span>Clear</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-action-btn"
+                  onClick={() => setRecentExpanded((prev) => !prev)}
+                  aria-expanded={recentExpanded}
+                  aria-label={recentExpanded ? 'Minimize recent reviews' : 'Expand recent reviews'}
+                  title={recentExpanded ? 'Minimize list' : 'Expand list'}
+                >
+                  {recentExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                </button>
               </div>
-            )}
+            </div>
+            {recentExpanded &&
+              (cases.length === 0 ? (
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+                  No payments checked yet.
+                </p>
+              ) : (
+                <div className="history-list">
+                  {cases.slice(0, 6).map((c) => {
+                    const pct = c.triage
+                      ? Math.round(c.triage.is_fraud_or_tampered.probability * 100)
+                      : null
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={`history-item ${activeCase?.id === c.id ? 'active' : ''}`}
+                        onClick={() => {
+                          setActiveCase(c)
+                          setShowTechLogs(false)
+                        }}
+                      >
+                        <div>
+                          <div className="history-title">{c.case_title}</div>
+                          <div className="history-meta">
+                            {c.id} • {formatDecision(c.human_decision)}
+                          </div>
+                        </div>
+                        {pct !== null && (
+                          <span
+                            className="meta-chip"
+                            style={{
+                              background: pct >= 65 ? 'var(--danger-bg)' : 'var(--ok-bg)',
+                              color: pct >= 65 ? 'var(--danger)' : 'var(--ok)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {pct}% risk
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
           </section>
         </aside>
 

@@ -563,6 +563,11 @@ app.get('/api/cases', (_req, res) => {
   res.json({ cases: rows.map(rowToCase) })
 })
 
+app.delete('/api/cases', (_req, res) => {
+  db.prepare('DELETE FROM cases').run()
+  res.json({ cleared: true })
+})
+
 const PORT = Number(process.env.PORT || 8000)
 const httpServer = app.listen(PORT, '127.0.0.1', () => {
   console.log(`FinShield Gemini 4 server running on http://127.0.0.1:${PORT}`)
