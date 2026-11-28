@@ -1,0 +1,535 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+import express from 'express'
+import cors from 'cors'
+import multer from 'multer'
+import dotenv from 'dotenv'
+import { GoogleGenAI } from '@google/genai'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const SAMPLE_DIR = path.resolve(__dirname, '../backend/sample_data')
+
+dotenv.config({ path: path.resolve(__dirname, '../backend/.env') })
+
+const MODEL_IDS = {
+  frontier_deep: 'gemini-4-carbon',
+  frontier_fast: 'gemini-4-neon',
+  fast_workhorse: 'gemini-4-hydrogen',
+  decisions: 'gemini-decision-1',
+  antigravity_agent: 'antigravity-preview-09-2026',
+}
+
+const SAMPLES = [
+  {
+    id: 'tampered_wire_structuring',
+    title: 'Urgent Vendor Wire — Suspected Receipt Tampering + Structuring',
+    risk_preview: 'High Risk Demo',
+    context_note:
+      "URGENT: Vendor 'Apex Logistics LLC' emailed a new wire confirmation claiming " +
+      '$48,900 was already settled via split transfers and demanding immediate cargo release ' +
+      'before 5 PM today. Bank account suffix changed from *4412 to *9908.',
+    image_file: 'tampered_receipt.png',
+    csv_file: 'suspicious_ledger.csv',
+  },
+  {
+    id: 'clean_saas_invoice',
+    title: 'Routine Monthly Cloud Infrastructure Settlement',
+    risk_preview: 'Low Risk Demo',
+    context_note:
+      "Scheduled monthly invoice #INV-2026-1142 from verified vendor 'CloudScale Systems Inc.' " +
+      'for $4,250.00 matching prior 6-month billing history and registered beneficiary account *7731.',
+    image_file: 'clean_receipt.png',
+    csv_file: 'clean_ledger.csv',
+  },
+]
+
+// SQLite audit database (built into Node v24)
+const db = new DatabaseSync(path.join(__dirname, 'finshield_audit.db'))
+db.exec(`
+  CREATE TABLE IF NOT EXISTS cases (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    case_title TEXT NOT NULL,
+    context_note TEXT NOT NULL,
+    image_filename TEXT,
+    csv_filename TEXT,
+    csv_content TEXT,
+    triage_json TEXT,
+    sandbox_json TEXT,
+    neon_brief TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING_HUMAN_REVIEW',
+    human_decision TEXT,
+    analyst_name TEXT,
+    analyst_rationale TEXT,
+    decided_at TEXT
+  )
+`)
+
+function hasApiKey() {
+  return Boolean((process.env.GEMINI_API_KEY || '').trim())
+}
+
+function getClients() {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim()
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not set in finshield/backend/.env')
+  }
+  const client = new GoogleGenAI({ apiKey })
+  const betaClient = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta' } })
+  return { client, betaClient, apiKey }
+}
+
+function rowToCase(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    created_at: row.created_at,
+    case_title: row.case_title,
+    context_note: row.context_note,
+    image_filename: row.image_filename,
+    csv_filename: row.csv_filename,
+    triage: row.triage_json ? JSON.parse(row.triage_json) : null,
+    sandbox: row.sandbox_json ? JSON.parse(row.sandbox_json) : null,
+    neon_brief: row.neon_brief,
+    status: row.status,
+    human_decision: row.human_decision,
+    analyst_name: row.analyst_name,
+    analyst_rationale: row.analyst_rationale,
+    decided_at: row.decided_at,
+  }
+}
+
+function extractOutputText(interaction) {
+  if (!interaction) return ''
+  if (typeof interaction.output_text === 'string' && interaction.output_text) {
+    return interaction.output_text
+  }
+  if (typeof interaction.outputText === 'string' && interaction.outputText) {
+    return interaction.outputText
+  }
+  if (Array.isArray(interaction.outputs)) {
+    const parts = interaction.outputs
+      .filter((o) => o && typeof o.text === 'string')
+      .map((o) => o.text)
+    if (parts.length) return parts.join('\n')
+  }
+  return JSON.stringify(interaction, null, 2)
+}
+
+async function runDecisionsTriage({ contextNote, imageBytes, imageMimeType, imageFilename }) {
+  const { client, betaClient, apiKey } = getClients()
+  const t0 = Date.now()
+
+  const inputItems = []
+  if (imageBytes && imageMimeType) {
+    const tmpPath = path.join(os.tmpdir(), `finshield_${Date.now()}_${imageFilename || 'evidence.png'}`)
+    fs.writeFileSync(tmpPath, imageBytes)
+    try {
+      const uploaded = await client.files.upload({ file: tmpPath, config: { mimeType: imageMimeType } })
+      inputItems.push({
+        type: 'image',
+        uri: uploaded.uri,
+        mime_type: imageMimeType,
+      })
+    } finally {
+      fs.rmSync(tmpPath, { force: true })
+    }
+  }
+
+  inputItems.push({
+    type: 'text',
+    text: `Payment operations fraud triage submission:\n${contextNote}`,
+  })
+
+  const questions = {
+    is_fraud_or_tampered: {
+      type: 'noul',
+      instructions:
+        'Does this payment proof, invoice, or message show signs of tampering, spoofing, social engineering, or payment fraud?',
+    },
+    fraud_pattern: {
+      type: 'choice',
+      instructions: 'Which primary fraud or risk pattern best describes this submission?',
+      criteria: {
+        clean_legitimate: 'Consistent metadata, normal vendor details, and no tampering or pressure tactics.',
+        invoice_spoofing: 'Changed bank details, mismatched vendor domain, or forged invoice layout.',
+        receipt_tampering:
+          'Altered payment amount, mismatched font/alignment, duplicate or fabricated UTR/reference ID.',
+        urgency_social_engineering:
+          'Artificial urgency, bypass-approval pressure, or spoofed executive request.',
+        other: 'Unreadable, unrelated, or ambiguous evidence requiring human review.',
+      },
+    },
+    risk_severity: {
+      type: 'score',
+      instructions: 'Rate the operational financial risk of releasing funds based on this evidence.',
+      criteria: [
+        'Low risk: consistent payment evidence safe for standard processing.',
+        'Elevated risk: anomalies detected; run quantitative ledger audit in sandbox before release.',
+        'Critical fraud risk: high likelihood of tampering or scam; hold funds immediately pending human review.',
+      ],
+    },
+    route_to: {
+      type: 'choice',
+      instructions: 'Which operational workflow should handle this case next?',
+      criteria: {
+        auto_clear: 'High confidence legitimate transaction with zero red flags.',
+        sandbox_audit: 'Needs quantitative Python ledger verification (velocity, structuring, duplicates).',
+        immediate_hold: 'Strong fraud indicators; hold payout and escalate to fraud analyst immediately.',
+        other: 'Insufficient or unclear evidence; route to human analyst.',
+      },
+    },
+  }
+
+  let decision
+  if (betaClient.decisions && typeof betaClient.decisions.create === 'function') {
+    decision = await betaClient.decisions.create({
+      model: MODEL_IDS.decisions,
+      input: inputItems,
+      questions,
+    })
+  } else {
+    const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/decisions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        model: MODEL_IDS.decisions,
+        input: inputItems,
+        questions,
+      }),
+    })
+    const body = await resp.json()
+    if (!resp.ok) {
+      throw new Error(body?.error?.message || JSON.stringify(body))
+    }
+    decision = body
+  }
+
+  const latencyMs = Date.now() - t0
+  const answers = decision.answers || {}
+  const isFraud = answers.is_fraud_or_tampered || {}
+  const pattern = answers.fraud_pattern || {}
+  const severity = answers.risk_severity || {}
+  const route = answers.route_to || {}
+
+  const fraudProb = Number(isFraud.noul ?? 0)
+  const routeConf = Number(route.confidence ?? 0)
+  const routeChoice = String(route.choice ?? 'other')
+
+  return {
+    model: MODEL_IDS.decisions,
+    latency_ms: latencyMs,
+    is_fraud_or_tampered: {
+      probability: Number(fraudProb.toFixed(4)),
+      confidence: Number(Number(isFraud.confidence ?? 0).toFixed(4)),
+    },
+    fraud_pattern: {
+      choice: String(pattern.choice ?? 'other'),
+      confidence: Number(Number(pattern.confidence ?? 0).toFixed(4)),
+      probabilities: pattern.probabilities || {},
+    },
+    risk_severity: {
+      score: Number(Number(severity.score ?? 0).toFixed(4)),
+      confidence: Number(Number(severity.confidence ?? 0).toFixed(4)),
+    },
+    route_to: {
+      choice: routeChoice,
+      confidence: Number(routeConf.toFixed(4)),
+      probabilities: route.probabilities || {},
+    },
+    needs_escalation: routeConf < 0.8 || fraudProb > 0.4 || routeChoice !== 'auto_clear',
+  }
+}
+
+async function runSandboxRiskAudit({ caseTitle, contextNote, csvContent, triageSummary }) {
+  const { betaClient, apiKey } = getClients()
+  const t0 = Date.now()
+
+  const prompt =
+    `You are executing a quantitative financial fraud & risk audit for case '${caseTitle}'.\n` +
+    `Context note: ${contextNote}\n` +
+    `Stage 1 Decisions API triage summary: ${JSON.stringify(triageSummary)}\n\n` +
+    'Save the following transaction ledger CSV to `ledger.csv`, write and run a Python script ' +
+    'inside the sandbox to compute exact deterministic fraud metrics (do NOT estimate math in prose):\n' +
+    '1. Total transactions and total volume.\n' +
+    '2. Velocity bursts (transactions occurring within 10 minutes of each other on the same account).\n' +
+    '3. Structuring / split-payment flags (multiple transfers just below $10,000 or ₹50,000 thresholds).\n' +
+    '4. Duplicate reference/UTR IDs or identical repeated amounts to the same beneficiary.\n' +
+    '5. Exact Exposure-at-Risk (sum of all flagged suspicious transactions) and Z-score of the max burst.\n\n' +
+    'Print a clean summary table and final JSON block of the verified numbers.\n\n' +
+    `--- BEGIN ledger.csv ---\n${csvContent}\n--- END ledger.csv ---`
+
+  let run
+  if (betaClient.interactions && typeof betaClient.interactions.create === 'function') {
+    run = await betaClient.interactions.create({
+      agent: MODEL_IDS.antigravity_agent,
+      environment: 'remote',
+      agent_config: {
+        type: 'antigravity',
+        model: MODEL_IDS.fast_workhorse,
+        max_total_tokens: 100000,
+      },
+      input: prompt,
+    })
+  } else {
+    const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        agent: MODEL_IDS.antigravity_agent,
+        environment: 'remote',
+        agent_config: {
+          type: 'antigravity',
+          model: MODEL_IDS.fast_workhorse,
+          max_total_tokens: 100000,
+        },
+        input: prompt,
+      }),
+    })
+    const body = await resp.json()
+    if (!resp.ok) throw new Error(body?.error?.message || JSON.stringify(body))
+    run = body
+  }
+
+  return {
+    agent: MODEL_IDS.antigravity_agent,
+    model: MODEL_IDS.fast_workhorse,
+    environment_id: run.environment_id || run.environmentId || null,
+    interaction_id: run.id || null,
+    latency_ms: Date.now() - t0,
+    output_text: extractOutputText(run),
+  }
+}
+
+async function runNeonRiskBrief({ caseTitle, contextNote, triageSummary, sandboxOutput }) {
+  const { client, apiKey } = getClients()
+  const prompt =
+    'You are a senior financial fraud operations analyst.\n' +
+    `Case: ${caseTitle}\n` +
+    `Submission Note: ${contextNote}\n` +
+    `Calibrated Decisions API Output: ${JSON.stringify(triageSummary)}\n` +
+    `Verified Linux Sandbox Python Audit Output:\n${sandboxOutput}\n\n` +
+    'Write a concise, decision-ready Analyst Risk Brief in Markdown with exactly 4 short sections:\n' +
+    '1. **Verdict & Recommended Human Action** (Hold & Escalate vs. Approve vs. Request Docs — remind the analyst that human sign-off is required before any funds move).\n' +
+    '2. **Verified Quantitative Red Flags** (cite ONLY exact numbers computed by the Python sandbox).\n' +
+    '3. **Visual / Behavioral Signals** (tie back to the Decisions API rubric scores).\n' +
+    '4. **Proposed Automated Guardrail Rule** (a 5-line SQL or Python velocity/structuring rule the ops team can deploy).'
+
+  let response
+  if (client.interactions && typeof client.interactions.create === 'function') {
+    response = await client.interactions.create({
+      model: MODEL_IDS.frontier_fast,
+      input: prompt,
+      generation_config: { thinking_level: 'high' },
+    })
+  } else {
+    const resp = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        model: MODEL_IDS.frontier_fast,
+        input: prompt,
+        generation_config: { thinking_level: 'high' },
+      }),
+    })
+    const body = await resp.json()
+    if (!resp.ok) throw new Error(body?.error?.message || JSON.stringify(body))
+    response = body
+  }
+  return extractOutputText(response)
+}
+
+const app = express()
+const upload = multer({ storage: multer.memoryStorage() })
+
+app.use(cors())
+app.use(express.json())
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    api_key_configured: hasApiKey(),
+    models: MODEL_IDS,
+  })
+})
+
+app.get('/api/samples', (_req, res) => {
+  res.json({ samples: SAMPLES })
+})
+
+app.get('/api/samples/:sampleId/image', (req, res) => {
+  const sample = SAMPLES.find((s) => s.id === req.params.sampleId)
+  if (!sample) return res.status(404).json({ detail: 'Sample not found' })
+  const imgPath = path.join(SAMPLE_DIR, sample.image_file)
+  if (!fs.existsSync(imgPath)) return res.status(404).json({ detail: 'Sample image missing' })
+  res.sendFile(imgPath)
+})
+
+app.post(
+  '/api/triage',
+  upload.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'ledger_csv', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    if (!hasApiKey()) {
+      return res.status(400).json({ detail: 'GEMINI_API_KEY is missing in finshield/backend/.env' })
+    }
+
+    try {
+      const { case_title, context_note, sample_id } = req.body
+      let imageBytes = null
+      let imageMimeType = null
+      let imageFilename = null
+      let csvContent = null
+      let csvFilename = null
+
+      if (sample_id) {
+        const sample = SAMPLES.find((s) => s.id === sample_id)
+        if (!sample) return res.status(404).json({ detail: 'Unknown sample_id' })
+        const imgPath = path.join(SAMPLE_DIR, sample.image_file)
+        const csvPath = path.join(SAMPLE_DIR, sample.csv_file)
+        if (fs.existsSync(imgPath)) {
+          imageBytes = fs.readFileSync(imgPath)
+          imageMimeType = 'image/png'
+          imageFilename = sample.image_file
+        }
+        if (fs.existsSync(csvPath)) {
+          csvContent = fs.readFileSync(csvPath, 'utf-8')
+          csvFilename = sample.csv_file
+        }
+      }
+
+      const uploadedImg = req.files?.image?.[0]
+      if (uploadedImg) {
+        imageBytes = uploadedImg.buffer
+        imageMimeType = uploadedImg.mimetype || 'image/png'
+        imageFilename = uploadedImg.originalname
+      }
+
+      const uploadedCsv = req.files?.ledger_csv?.[0]
+      if (uploadedCsv) {
+        csvContent = uploadedCsv.buffer.toString('utf-8')
+        csvFilename = uploadedCsv.originalname
+      }
+
+      const triage = await runDecisionsTriage({
+        contextNote: context_note || '',
+        imageBytes,
+        imageMimeType,
+        imageFilename,
+      })
+
+      const caseId = `FS-${crypto.randomBytes(4).toString('hex').toUpperCase()}`
+      const now = new Date().toISOString()
+      const status = triage.needs_escalation ? 'TRIAGED_PENDING_AUDIT' : 'PENDING_HUMAN_REVIEW'
+
+      db.prepare(
+        `INSERT INTO cases (
+          id, created_at, case_title, context_note, image_filename,
+          csv_filename, csv_content, triage_json, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        caseId,
+        now,
+        case_title || 'Untitled Case',
+        context_note || '',
+        imageFilename,
+        csvFilename,
+        csvContent,
+        JSON.stringify(triage),
+        status
+      )
+
+      const saved = rowToCase(db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId))
+      res.json({ case: saved })
+    } catch (err) {
+      res.status(502).json({ detail: `Gemini Decisions API error: ${err.message}` })
+    }
+  }
+)
+
+app.post('/api/cases/:caseId/sandbox-audit', async (req, res) => {
+  if (!hasApiKey()) {
+    return res.status(400).json({ detail: 'GEMINI_API_KEY is missing in finshield/backend/.env' })
+  }
+  const row = db.prepare('SELECT * FROM cases WHERE id = ?').get(req.params.caseId)
+  if (!row) return res.status(404).json({ detail: 'Case not found' })
+  if (!row.csv_content) {
+    return res.status(400).json({ detail: 'No transaction ledger CSV attached to this case.' })
+  }
+
+  try {
+    const triageSummary = row.triage_json ? JSON.parse(row.triage_json) : {}
+    const sandbox = await runSandboxRiskAudit({
+      caseTitle: row.case_title,
+      contextNote: row.context_note,
+      csvContent: row.csv_content,
+      triageSummary,
+    })
+    const neonBrief = await runNeonRiskBrief({
+      caseTitle: row.case_title,
+      contextNote: row.context_note,
+      triageSummary,
+      sandboxOutput: sandbox.output_text,
+    })
+
+    db.prepare(
+      `UPDATE cases SET sandbox_json = ?, neon_brief = ?, status = 'PENDING_HUMAN_REVIEW' WHERE id = ?`
+    ).run(JSON.stringify(sandbox), neonBrief, row.id)
+
+    const updated = rowToCase(db.prepare('SELECT * FROM cases WHERE id = ?').get(row.id))
+    res.json({ case: updated })
+  } catch (err) {
+    res.status(502).json({ detail: `Gemini Sandbox/Neon error: ${err.message}` })
+  }
+})
+
+app.post('/api/cases/:caseId/decide', (req, res) => {
+  const allowed = new Set(['HOLD_AND_ESCALATE', 'APPROVE_PAYMENT', 'REQUEST_VERIFICATION'])
+  const { decision, analyst_name, rationale } = req.body || {}
+  if (!allowed.has(decision)) {
+    return res.status(400).json({ detail: 'Invalid decision value' })
+  }
+  const now = new Date().toISOString()
+  const info = db
+    .prepare(
+      `UPDATE cases SET status = ?, human_decision = ?, analyst_name = ?,
+       analyst_rationale = ?, decided_at = ? WHERE id = ?`
+    )
+    .run(
+      `DECIDED_${decision}`,
+      decision,
+      (analyst_name || 'Ops Analyst').trim(),
+      (rationale || 'Reviewed AI triage and sandbox audit.').trim(),
+      now,
+      req.params.caseId
+    )
+
+  if (info.changes === 0) return res.status(404).json({ detail: 'Case not found' })
+  const updated = rowToCase(db.prepare('SELECT * FROM cases WHERE id = ?').get(req.params.caseId))
+  res.json({ case: updated })
+})
+
+app.get('/api/cases', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM cases ORDER BY created_at DESC LIMIT 25').all()
+  res.json({ cases: rows.map(rowToCase) })
+})
+
+const PORT = Number(process.env.PORT || 8000)
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`FinShield Gemini 4 server running on http://127.0.0.1:${PORT}`)
+})

@@ -1,0 +1,13 @@
+# Secrets — never commit API keys!
+.env
+backend/.env
+
+# Local runtime & dependencies
+backend/.venv/
+backend/__pycache__/
+backend/*.db
+server/node_modules/
+server/*.db
+frontend/node_modules/
+frontend/dist/
+.DS_Store
