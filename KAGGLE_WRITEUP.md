@@ -1,7 +1,7 @@
 # FinShield — Multimodal Fraud Triage & Sandboxed Risk Modeling Console
 
 > **Track:** Finance *(Automated risk modeling, fraud detection, and autonomous banking agents)*  
-> **Live Deployed App:** `[PASTE YOUR CLOUD RUN URL HERE]`  
+> **Live Deployed App:** https://finshield-959087761074.us-central1.run.app  
 > **Demo Video (Public / Unlisted YouTube):** `[PASTE YOUR YOUTUBE URL HERE]`  
 > **Public GitHub Repository:** https://github.com/kaushik-G-2306/finshield
 
@@ -62,7 +62,7 @@ flowchart LR
 
 ## 3. How Judges Can Test the Live App (No Login Required)
 
-1. Open the live deployed app URL: **`[PASTE YOUR CLOUD RUN URL HERE]`**
+1. Open the live deployed app URL: **https://finshield-959087761074.us-central1.run.app**
 2. Download any tagged test pair from our repo's [`sample_data/`](https://github.com/kaushik-G-2306/finshield/tree/main/sample_data) folder (for example, our **High Risk BEC** pair: `01_HIGH_RISK_bec_receipt.png` + `01_HIGH_RISK_bec_ledger.csv`, or **Low Risk** pair: `04_LOW_RISK_cloud_receipt.png` + `04_LOW_RISK_cloud_ledger.csv`).
 3. On the left panel (**Step 1**):
    * Enter Payment Name: `Nordic Supply Co — Urgent Bank Change Wire`
