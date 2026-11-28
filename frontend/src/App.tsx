@@ -1,15 +1,27 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
+  ShieldCheck,
   ShieldAlert,
-  Cpu,
-  Terminal,
-  CheckCircle2,
   AlertTriangle,
-  Lock,
+  CheckCircle2,
   Upload,
-  Sparkles,
   FileSpreadsheet,
+  Lock,
+  ChevronDown,
+  ChevronUp,
+  SearchCheck,
+  Clock,
+  Sparkles,
 } from 'lucide-react'
+import {
+  formatCurrency,
+  formatDecision,
+  formatDuration,
+  formatPattern,
+  formatRoute,
+  parseAnalystBrief,
+  parseSandboxMetrics,
+} from './utils/parseAudit'
 
 interface SampleCase {
   id: string
@@ -83,8 +95,9 @@ export default function App() {
   const [loadingDecision, setLoadingDecision] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
 
-  const [analystName, setAnalystName] = useState('Kaushik G (Fraud Ops Analyst)')
+  const [analystName, setAnalystName] = useState('Kaushik G')
   const [rationale, setRationale] = useState('')
+  const [showTechLogs, setShowTechLogs] = useState(false)
 
   useEffect(() => {
     fetch('/api/health')
@@ -97,9 +110,7 @@ export default function App() {
       .then((data) => {
         const list: SampleCase[] = data.samples || []
         setSamples(list)
-        if (list.length > 0) {
-          applySample(list[0])
-        }
+        if (list.length > 0) applySample(list[0])
       })
       .catch(() => {})
 
@@ -127,14 +138,25 @@ export default function App() {
     const file = e.target.files?.[0] || null
     setImageFile(file)
     setSelectedSampleId('')
-    if (file) {
-      setImagePreviewUrl(URL.createObjectURL(file))
+    if (file) setImagePreviewUrl(URL.createObjectURL(file))
+  }
+
+  async function parseJsonResponse(res: Response) {
+    const text = await res.text()
+    if (!text) {
+      throw new Error(`Empty response (HTTP ${res.status}). Make sure the backend server is running.`)
+    }
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new Error(`Unexpected response (HTTP ${res.status}): ${text.slice(0, 160)}`)
     }
   }
 
   async function handleRunTriage(e: React.FormEvent) {
     e.preventDefault()
     setErrorMsg('')
+    setShowTechLogs(false)
     setLoadingTriage(true)
     try {
       const form = new FormData()
@@ -145,8 +167,8 @@ export default function App() {
       if (csvFile) form.append('ledger_csv', csvFile)
 
       const res = await fetch('/api/triage', { method: 'POST', body: form })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Triage failed')
+      const data = await parseJsonResponse(res)
+      if (!res.ok) throw new Error(data.detail || 'Screening failed')
       setActiveCase(data.case)
       refreshCases()
     } catch (err: unknown) {
@@ -164,8 +186,8 @@ export default function App() {
       const res = await fetch(`/api/cases/${activeCase.id}/sandbox-audit`, {
         method: 'POST',
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Sandbox audit failed')
+      const data = await parseJsonResponse(res)
+      if (!res.ok) throw new Error(data.detail || 'Deep audit failed')
       setActiveCase(data.case)
       refreshCases()
     } catch (err: unknown) {
@@ -186,11 +208,11 @@ export default function App() {
         body: JSON.stringify({
           decision,
           analyst_name: analystName,
-          rationale: rationale || `Analyst signed off: ${decision}`,
+          rationale: rationale || `Analyst confirmed: ${formatDecision(decision)}`,
         }),
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Decision recording failed')
+      const data = await parseJsonResponse(res)
+      if (!res.ok) throw new Error(data.detail || 'Could not save decision')
       setActiveCase(data.case)
       setRationale('')
       refreshCases()
@@ -201,195 +223,383 @@ export default function App() {
     }
   }
 
-  const triage = activeCase?.triage
+  const triage = activeCase?.triage || null
+  const sandboxMetrics = useMemo(
+    () => parseSandboxMetrics(activeCase?.sandbox?.output_text),
+    [activeCase?.sandbox?.output_text]
+  )
+  const parsedBrief = useMemo(
+    () => parseAnalystBrief(activeCase?.neon_brief),
+    [activeCase?.neon_brief]
+  )
+
+  const fraudPct = triage ? Math.round(triage.is_fraud_or_tampered.probability * 100) : 0
+  const riskTier: 'high' | 'medium' | 'low' =
+    fraudPct >= 65 ? 'high' : fraudPct >= 30 ? 'medium' : 'low'
+
+  const step1Done = Boolean(activeCase)
+  const step2Done = Boolean(triage)
+  const step3Done = Boolean(activeCase?.sandbox)
+  const step4Done = Boolean(activeCase?.human_decision)
+
+  const sortedPatterns = useMemo(() => {
+    if (!triage?.fraud_pattern?.probabilities) return []
+    return Object.entries(triage.fraud_pattern.probabilities)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+  }, [triage])
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <div className="brand-icon">
-            <ShieldAlert size={22} />
+          <div className="brand-mark">
+            <ShieldCheck size={20} />
           </div>
           <div>
             <h1>FinShield</h1>
-            <p>Gemini 4 Multimodal Fraud Triage • Sandboxed Risk Modeling • Human-in-the-Loop</p>
+            <p>Payment Fraud Review & Risk Console</p>
           </div>
         </div>
-        <div className="status-pills">
-          <span className="pill">
-            <Cpu size={14} /> Decisions API + Managed Sandbox + Neon
-          </span>
-          <span className={`pill ${apiKeyConfigured ? 'ok' : 'warn'}`}>
-            {apiKeyConfigured ? (
-              <>
-                <CheckCircle2 size={14} /> GEMINI_API_KEY Ready
-              </>
-            ) : (
-              <>
-                <AlertTriangle size={14} /> Set GEMINI_API_KEY in .env
-              </>
-            )}
-          </span>
-        </div>
+        <span className={`status-badge ${apiKeyConfigured ? 'ok' : 'warn'}`}>
+          {apiKeyConfigured ? (
+            <>
+              <CheckCircle2 size={14} /> AI Engine Connected
+            </>
+          ) : (
+            <>
+              <AlertTriangle size={14} /> API Key Missing
+            </>
+          )}
+        </span>
       </header>
 
+      {/* Clean 4-step workflow guide */}
+      <nav className="stepper" aria-label="Review workflow progress">
+        <div className={`step-item ${step1Done ? 'done' : 'active'}`}>
+          <span className="step-num">1</span> Upload Payment
+        </div>
+        <div className={`step-item ${step2Done ? 'done' : step1Done ? 'active' : ''}`}>
+          <span className="step-num">2</span> Instant Risk Check
+        </div>
+        <div className={`step-item ${step3Done ? 'done' : step2Done ? 'active' : ''}`}>
+          <span className="step-num">3</span> Verify Ledger Math
+        </div>
+        <div className={`step-item ${step4Done ? 'done' : step3Done ? 'active' : ''}`}>
+          <span className="step-num">4</span> Approve or Hold
+        </div>
+      </nav>
+
       {apiKeyConfigured === false && (
-        <div className="banner-warn">
+        <div className="warn-banner">
           <span>
-            <strong>API Key Required for Live Execution:</strong> Add your key to{' '}
-            <code>finshield/backend/.env</code> and restart the backend. No mocked outputs are used.
+            Add your Google AI Studio key to <code>finshield/backend/.env</code> to run live fraud checks.
           </span>
           <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
-            Get Key in Google AI Studio ↗
+            Get API Key ↗
           </a>
         </div>
       )}
 
-      {errorMsg && <div className="error-box">{errorMsg}</div>}
+      {errorMsg && <div className="error-banner">{errorMsg}</div>}
 
-      <div className="main-grid">
-        {/* LEFT COLUMN: EVIDENCE INTAKE */}
-        <section className="card">
-          <div className="card-header">
-            <h2 className="card-title">
-              <Upload size={16} /> 1. Evidence Intake
-            </h2>
-            <span className="tag">Finance Track</span>
-          </div>
-
-          <div className="sample-grid">
-            {samples.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={`sample-btn ${selectedSampleId === s.id ? 'active' : ''}`}
-                onClick={() => applySample(s)}
-              >
-                <strong>{s.risk_preview}</strong>
-                <small>{s.csv_file}</small>
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={handleRunTriage}>
-            <label className="field-label">Case Title</label>
-            <input
-              type="text"
-              value={caseTitle}
-              onChange={(e) => setCaseTitle(e.target.value)}
-              placeholder="e.g. Urgent Vendor Wire — Apex Logistics"
-              required
-            />
-
-            <label className="field-label">Payment Context / Email / Alert Note</label>
-            <textarea
-              value={contextNote}
-              onChange={(e) => setContextNote(e.target.value)}
-              placeholder="Paste payment alert, vendor email, or ops note..."
-              required
-            />
-
-            <label className="field-label">Payment Proof / Invoice Image (Optional override)</label>
-            <input type="file" accept="image/*" onChange={onImageChange} />
-
-            {imagePreviewUrl && (
-              <img src={imagePreviewUrl} alt="Payment evidence preview" className="preview-img" />
-            )}
-
-            <label className="field-label">
-              <FileSpreadsheet size={13} style={{ verticalAlign: 'middle' }} /> Account Ledger CSV
-              (Optional override)
-            </label>
-            <input
-              type="file"
-              accept=".csv,text/csv"
-              onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
-            />
-
-            <button className="btn btn-primary" type="submit" disabled={loadingTriage}>
-              <Sparkles size={16} />
-              {loadingTriage
-                ? 'Running Gemini Decision 1...'
-                : 'Stage 1: Run Calibrated Decisions Triage'}
-            </button>
-          </form>
-        </section>
-
-        {/* RIGHT COLUMN: LIVE 3-STAGE PIPELINE */}
-        <div>
-          {/* STAGE 1: DECISIONS API */}
+      <div className="workspace-grid">
+        {/* LEFT SIDEBAR: SIMPLE INPUT + HISTORY */}
+        <aside>
           <section className="card">
             <div className="card-header">
-              <h2 className="card-title">
-                <ShieldAlert size={16} /> Stage 1: Gemini Decisions API Gate
-              </h2>
-              <span className="tag">
-                {triage ? `${triage.model} • ${triage.latency_ms} ms` : 'gemini-decision-1'}
-              </span>
+              <h2 className="card-title">New Payment Review</h2>
+              <span className="meta-chip">Step 1</span>
             </div>
 
-            {!triage ? (
-              <p style={{ color: 'var(--muted)', fontSize: 13, margin: 0 }}>
-                Submit a sample or custom payment case on the left to score fraud probability,
-                tampering pattern, and risk severity in one calibrated forward pass (0 output
-                tokens).
+            <div className="preset-tabs">
+              {samples.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`preset-btn ${selectedSampleId === s.id ? 'selected' : ''}`}
+                  onClick={() => applySample(s)}
+                >
+                  <strong>{s.id.includes('tampered') ? 'Suspicious Wire' : 'Routine Invoice'}</strong>
+                  <span>{s.id.includes('tampered') ? 'High-risk sample' : 'Clean sample'}</span>
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleRunTriage}>
+              <label className="field-label">Payment Name</label>
+              <input
+                type="text"
+                value={caseTitle}
+                onChange={(e) => setCaseTitle(e.target.value)}
+                placeholder="e.g. Apex Logistics Wire"
+                required
+              />
+
+              <label className="field-label">What happened? (Email or Alert Note)</label>
+              <textarea
+                value={contextNote}
+                onChange={(e) => setContextNote(e.target.value)}
+                placeholder="Paste the vendor email or payment note..."
+                required
+              />
+
+              <div className="upload-row">
+                <label className="upload-box">
+                  <Upload size={15} />
+                  <span>{imageFile ? imageFile.name : 'Replace Receipt'}</span>
+                  <input type="file" accept="image/*" onChange={onImageChange} />
+                </label>
+                <label className="upload-box">
+                  <FileSpreadsheet size={15} />
+                  <span>{csvFile ? csvFile.name : 'Replace CSV'}</span>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={(e) => setCsvFile(e.target.files?.[0] || null)}
+                  />
+                </label>
+              </div>
+
+              {imagePreviewUrl && (
+                <img src={imagePreviewUrl} alt="Receipt preview" className="receipt-preview" />
+              )}
+
+              <button className="btn btn-primary" type="submit" disabled={loadingTriage}>
+                <SearchCheck size={16} />
+                {loadingTriage ? 'Checking receipt & alert...' : 'Check Payment Risk'}
+              </button>
+            </form>
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <h2 className="card-title">Recent Reviews</h2>
+              <span className="meta-chip">{cases.length}</span>
+            </div>
+            {cases.length === 0 ? (
+              <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+                No payments checked yet.
               </p>
             ) : (
-              <>
-                <div className="metrics-row">
-                  <div className="metric-box">
-                    <div className="k">Fraud Probability</div>
-                    <div
-                      className="v"
-                      style={{
-                        color:
-                          triage.is_fraud_or_tampered.probability > 0.5
-                            ? 'var(--danger)'
-                            : 'var(--ok)',
+              <div className="history-list">
+                {cases.slice(0, 6).map((c) => {
+                  const pct = c.triage ? Math.round(c.triage.is_fraud_or_tampered.probability * 100) : null
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`history-item ${activeCase?.id === c.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setActiveCase(c)
+                        setShowTechLogs(false)
                       }}
                     >
-                      {(triage.is_fraud_or_tampered.probability * 100).toFixed(1)}%
-                    </div>
-                    <div className="sub">
-                      Conf: {(triage.is_fraud_or_tampered.confidence * 100).toFixed(0)}%
-                    </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="history-title">{c.case_title}</div>
+                        <div className="history-meta">
+                          {c.id} • {formatDecision(c.human_decision)}
+                        </div>
+                      </div>
+                      {pct !== null && (
+                        <span
+                          className="meta-chip"
+                          style={{
+                            background: pct >= 65 ? 'var(--danger-bg)' : 'var(--ok-bg)',
+                            color: pct >= 65 ? 'var(--danger)' : 'var(--ok)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {pct}% risk
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </aside>
+
+        {/* RIGHT WORKSPACE: EXECUTIVE SUMMARY + SIMPLE DECISION */}
+        <main>
+          {!activeCase || !triage ? (
+            <section className="card empty-state">
+              <ShieldCheck size={38} color="#94a3b8" />
+              <h3>Ready to screen a payment</h3>
+              <p>
+                Pick a sample on the left or upload your own payment receipt and transaction CSV,
+                then click <strong>Check Payment Risk</strong> to start.
+              </p>
+            </section>
+          ) : (
+            <>
+              {/* HERO RISK BANNER */}
+              <section className={`verdict-banner ${riskTier}`}>
+                <div>
+                  <div className="verdict-eyebrow">
+                    {riskTier === 'high'
+                      ? 'High Fraud Risk Detected'
+                      : riskTier === 'medium'
+                        ? 'Needs Closer Inspection'
+                        : 'Low Risk — Looks Consistent'}
                   </div>
-                  <div className="metric-box">
-                    <div className="k">Pattern</div>
-                    <div className="v" style={{ fontSize: 14 }}>
-                      {triage.fraud_pattern.choice}
-                    </div>
-                    <div className="sub">
-                      Conf: {(triage.fraud_pattern.confidence * 100).toFixed(0)}%
-                    </div>
+                  <h2 className="verdict-headline">
+                    {formatRoute(triage.route_to.choice)}
+                    {sandboxMetrics.exposureAtRiskUsd
+                      ? ` — ${formatCurrency(sandboxMetrics.exposureAtRiskUsd)} at Risk`
+                      : ''}
+                  </h2>
+                  <p className="verdict-sub">
+                    {parsedBrief.summaryVerdict ||
+                      `Primary concern: ${formatPattern(triage.fraud_pattern.choice)}. Run the automated ledger check below to verify exact dollar exposure before deciding.`}
+                  </p>
+                </div>
+                <div className="score-pill">
+                  <div className="label">Fraud Risk Score</div>
+                  <div
+                    className="value"
+                    style={{
+                      color:
+                        riskTier === 'high'
+                          ? 'var(--danger)'
+                          : riskTier === 'medium'
+                            ? 'var(--warn)'
+                            : 'var(--ok)',
+                    }}
+                  >
+                    {fraudPct}%
                   </div>
-                  <div className="metric-box">
-                    <div className="k">Rubric Severity</div>
-                    <div className="v">{triage.risk_severity.score.toFixed(2)}</div>
-                    <div className="sub">Ordered 3-level score</div>
-                  </div>
-                  <div className="metric-box">
-                    <div className="k">Calibrated Route</div>
-                    <div className="v" style={{ fontSize: 14, color: 'var(--warn)' }}>
-                      {triage.route_to.choice}
-                    </div>
-                    <div className="sub">
-                      {triage.needs_escalation ? 'Escalation Triggered' : 'Low Risk'}
-                    </div>
+                  <div className="label" style={{ marginTop: 2 }}>
+                    {(triage.latency_ms / 1000).toFixed(1)}s check
                   </div>
                 </div>
+              </section>
 
-                {Object.keys(triage.fraud_pattern.probabilities || {}).length > 0 && (
-                  <div style={{ marginBottom: 14 }}>
-                    {Object.entries(triage.fraud_pattern.probabilities).map(([key, prob]) => (
-                      <div className="prob-bar-row" key={key}>
-                        <div className="prob-bar-label">
-                          <span>{key}</span>
-                          <span>{(prob * 100).toFixed(1)}%</span>
+              {/* STEP 2->3 CTA IF LEDGER AUDIT NOT RUN YET */}
+              {!activeCase.sandbox && (
+                <section className="card">
+                  <div className="card-header">
+                    <h2 className="card-title">
+                      <Sparkles size={16} color="var(--accent)" /> Verify Transaction History
+                    </h2>
+                    <span className="meta-chip">Step 3</span>
+                  </div>
+                  <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-secondary)' }}>
+                    Check this vendor’s CSV ledger in an isolated sandbox to verify exact dollar
+                    exposure, split-transfer patterns, rapid-fire bursts, and duplicate reference IDs.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-accent"
+                    onClick={handleRunSandboxAudit}
+                    disabled={loadingSandbox}
+                  >
+                    {loadingSandbox ? (
+                      <>
+                        <Clock size={15} /> Auditing transaction ledger (20–45s)...
+                      </>
+                    ) : (
+                      <>Verify Ledger & Calculate Exposure</>
+                    )}
+                  </button>
+                </section>
+              )}
+
+              {/* CLEAN EXECUTIVE KPI CARDS FROM SANDBOX */}
+              {activeCase.sandbox && sandboxMetrics.hasStructuredData && (
+                <section className="kpi-grid">
+                  <div className={`kpi-card ${sandboxMetrics.exposureAtRiskUsd ? 'alert' : ''}`}>
+                    <div className="kpi-label">Amount at Risk</div>
+                    <div className="kpi-value">
+                      {formatCurrency(sandboxMetrics.exposureAtRiskUsd ?? 0)}
+                    </div>
+                    <div className="kpi-sub">
+                      {sandboxMetrics.exposureTxCount
+                        ? `${sandboxMetrics.exposureTxCount} pending transfers`
+                        : 'Verified by ledger audit'}
+                    </div>
+                  </div>
+
+                  <div className={`kpi-card ${sandboxMetrics.burstCount ? 'alert' : ''}`}>
+                    <div className="kpi-label">Transfer Speed</div>
+                    <div className="kpi-value">
+                      {sandboxMetrics.burstCount ? `${sandboxMetrics.burstCount} burst txns` : 'Normal'}
+                    </div>
+                    <div className="kpi-sub">
+                      {sandboxMetrics.burstSpanSeconds
+                        ? `Within ${formatDuration(sandboxMetrics.burstSpanSeconds)}`
+                        : 'No rapid bursts found'}
+                    </div>
+                  </div>
+
+                  <div className={`kpi-card ${sandboxMetrics.structuringCount ? 'alert' : ''}`}>
+                    <div className="kpi-label">Split-Transfer Alerts</div>
+                    <div className="kpi-value">
+                      {sandboxMetrics.structuringCount
+                        ? `${sandboxMetrics.structuringCount} under $10k`
+                        : 'None'}
+                    </div>
+                    <div className="kpi-sub">
+                      {sandboxMetrics.structuringCount
+                        ? 'Possible limit-splitting'
+                        : 'No structuring detected'}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`kpi-card ${
+                      sandboxMetrics.duplicateRefs.length + sandboxMetrics.accountChanges.length > 0
+                        ? 'alert'
+                        : ''
+                    }`}
+                  >
+                    <div className="kpi-label">Account & Ref Checks</div>
+                    <div className="kpi-value">
+                      {sandboxMetrics.duplicateRefs.length + sandboxMetrics.accountChanges.length > 0
+                        ? `${sandboxMetrics.duplicateRefs.length + sandboxMetrics.accountChanges.length} Flagged`
+                        : 'All Clear'}
+                    </div>
+                    <div className="kpi-sub">
+                      {sandboxMetrics.accountChanges[0]
+                        ? `Acct ${sandboxMetrics.accountChanges[0].accounts.join(' → ')}`
+                        : sandboxMetrics.duplicateRefs[0]
+                          ? `Dup ref ${sandboxMetrics.duplicateRefs[0].refId}`
+                          : 'Verified beneficiary'}
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {/* PLAIN-ENGLISH WHY IT WAS FLAGGED */}
+              <section className="card">
+                <div className="card-header">
+                  <h2 className="card-title">
+                    <ShieldAlert size={16} /> Why This Payment Was Flagged
+                  </h2>
+                  <span className="meta-chip">{formatPattern(triage.fraud_pattern.choice)}</span>
+                </div>
+
+                {parsedBrief.keyReasons.length > 0 ? (
+                  <ul className="finding-list">
+                    {parsedBrief.keyReasons.map((reason, idx) => (
+                      <li className="finding-item" key={idx}>
+                        <span className={`finding-dot ${riskTier === 'low' ? 'ok' : ''}`} />
+                        <span>{reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="signal-grid">
+                    {sortedPatterns.map(([key, prob]) => (
+                      <div key={key}>
+                        <div className="signal-row-top">
+                          <span>{formatPattern(key)}</span>
+                          <span>{Math.round(prob * 100)}%</span>
                         </div>
-                        <div className="prob-track">
+                        <div className="signal-track">
                           <div
-                            className="prob-fill"
+                            className={`signal-fill ${prob > 0.45 && key !== 'clean_legitimate' ? 'high' : ''}`}
                             style={{ width: `${Math.min(100, prob * 100)}%` }}
                           />
                         </div>
@@ -397,164 +607,134 @@ export default function App() {
                     ))}
                   </div>
                 )}
+              </section>
 
-                <button
-                  type="button"
-                  className="btn btn-sandbox"
-                  onClick={handleRunSandboxAudit}
-                  disabled={loadingSandbox}
-                >
-                  <Terminal size={16} />
-                  {loadingSandbox
-                    ? 'Executing Python Risk Audit in Linux Sandbox + Neon Brief...'
-                    : 'Stage 2 & 3: Run Linux Sandbox Risk Audit + Gemini 4 Neon Brief'}
-                </button>
-              </>
-            )}
-          </section>
+              {/* STEP 4: SIMPLE HUMAN APPROVAL GATE */}
+              <section
+                className={`card decision-card ${loadingSandbox || loadingTriage ? 'decision-locked' : ''}`}
+              >
+                <div className="card-header">
+                  <h2 className="card-title">
+                    <Lock size={16} /> Final Decision (Human Required)
+                  </h2>
+                  <span className="meta-chip">
+                    {loadingSandbox ? 'Locked • Auditing' : 'Step 4'}
+                  </span>
+                </div>
 
-          {/* STAGE 2 & 3: MANAGED SANDBOX + NEON BRIEF */}
-          {activeCase?.sandbox && (
-            <section className="card">
-              <div className="card-header">
-                <h2 className="card-title">
-                  <Terminal size={16} /> Stage 2: Antigravity Linux Sandbox Execution
-                </h2>
-                <span className="tag">
-                  Env: {activeCase.sandbox.environment_id || 'remote'} •{' '}
-                  {(activeCase.sandbox.latency_ms / 1000).toFixed(1)}s
-                </span>
-              </div>
-              <div className="terminal-box">{activeCase.sandbox.output_text}</div>
-
-              {activeCase.neon_brief && (
-                <>
-                  <div className="card-header" style={{ marginTop: 18 }}>
-                    <h2 className="card-title">
-                      <Sparkles size={16} /> Stage 3: Gemini 4 Neon Risk Brief (High Thinking)
-                    </h2>
-                    <span className="tag">gemini-4-neon</span>
+                {(loadingSandbox || loadingTriage) && (
+                  <div className="lock-banner">
+                    <Clock size={15} />
+                    <span>
+                      <strong>Decision controls locked:</strong> Wait for the ledger audit to
+                      finish verifying exact numbers before approving or holding funds.
+                    </span>
                   </div>
-                  <div className="brief-box">{activeCase.neon_brief}</div>
-                </>
+                )}
+
+                {activeCase.human_decision && (
+                  <div className="decision-signed">
+                    <CheckCircle2 size={16} />
+                    <span>
+                      Signed: <strong>{formatDecision(activeCase.human_decision)}</strong> by{' '}
+                      {activeCase.analyst_name}
+                      {activeCase.analyst_rationale ? ` — “${activeCase.analyst_rationale}”` : ''}
+                    </span>
+                  </div>
+                )}
+
+                <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-secondary)' }}>
+                  FinShield never freezes accounts or moves funds on its own. Review the findings
+                  above and choose how to proceed:
+                </p>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
+                  <div>
+                    <label className="field-label" style={{ marginTop: 0 }}>
+                      Your Name
+                    </label>
+                    <input
+                      type="text"
+                      value={analystName}
+                      disabled={loadingDecision || loadingSandbox || loadingTriage}
+                      onChange={(e) => setAnalystName(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="field-label" style={{ marginTop: 0 }}>
+                      Decision Note (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={rationale}
+                      disabled={loadingDecision || loadingSandbox || loadingTriage}
+                      onChange={(e) => setRationale(e.target.value)}
+                      placeholder="e.g. Confirmed split transfers & new account suffix"
+                    />
+                  </div>
+                </div>
+
+                <div className="action-row">
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={loadingDecision || loadingSandbox || loadingTriage}
+                    onClick={() => handleHumanDecision('HOLD_AND_ESCALATE')}
+                  >
+                    Hold Payment & Escalate
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={loadingDecision || loadingSandbox || loadingTriage}
+                    onClick={() => handleHumanDecision('REQUEST_VERIFICATION')}
+                  >
+                    Call Vendor to Verify
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ok"
+                    disabled={loadingDecision || loadingSandbox || loadingTriage}
+                    onClick={() => handleHumanDecision('APPROVE_PAYMENT')}
+                  >
+                    Approve & Release
+                  </button>
+                </div>
+              </section>
+
+              {/* COLLAPSED TECHNICAL PROOF DRAWER (FOR AUDITORS / HACKATHON JUDGES) */}
+              {activeCase.sandbox && (
+                <section className="card">
+                  <button
+                    type="button"
+                    className="drawer-toggle"
+                    onClick={() => setShowTechLogs((prev) => !prev)}
+                  >
+                    <span>
+                      Technical Audit Proof & Guardrail Code (Sandbox Env:{' '}
+                      <code>{activeCase.sandbox.environment_id || 'remote'}</code> •{' '}
+                      {(activeCase.sandbox.latency_ms / 1000).toFixed(1)}s)
+                    </span>
+                    {showTechLogs ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </button>
+
+                  {showTechLogs && (
+                    <div>
+                      {parsedBrief.guardrailCode && (
+                        <>
+                          <label className="field-label">Recommended Automated Guardrail Rule</label>
+                          <div className="code-box">{parsedBrief.guardrailCode}</div>
+                        </>
+                      )}
+                      <label className="field-label">Raw Linux Sandbox Verification Output</label>
+                      <div className="code-box">{activeCase.sandbox.output_text}</div>
+                    </div>
+                  )}
+                </section>
               )}
-            </section>
+            </>
           )}
-
-          {/* STAGE 4: HUMAN-IN-THE-LOOP FINANCIAL CONTROL GATE */}
-          {activeCase && (
-            <section className="card hitl-card">
-              <div className="card-header">
-                <h2 className="card-title">
-                  <Lock size={16} /> Stage 4: Human-in-the-Loop Financial Control Gate
-                </h2>
-                <span className="pill warn">{activeCase.status}</span>
-              </div>
-              <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--muted)' }}>
-                FinShield never auto-freezes accounts or releases funds. Review the calibrated
-                probabilities and sandbox-verified exposure before signing your decision.
-              </p>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10 }}>
-                <div>
-                  <label className="field-label" style={{ marginTop: 0 }}>
-                    Analyst Name
-                  </label>
-                  <input
-                    type="text"
-                    value={analystName}
-                    onChange={(e) => setAnalystName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="field-label" style={{ marginTop: 0 }}>
-                    Audit Rationale
-                  </label>
-                  <input
-                    type="text"
-                    value={rationale}
-                    onChange={(e) => setRationale(e.target.value)}
-                    placeholder="e.g. Verified 5x $9,780 structuring burst + altered account *9908"
-                  />
-                </div>
-              </div>
-
-              <div className="hitl-actions">
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={loadingDecision}
-                  onClick={() => handleHumanDecision('HOLD_AND_ESCALATE')}
-                >
-                  Hold Funds & Escalate SAR
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-warn"
-                  disabled={loadingDecision}
-                  onClick={() => handleHumanDecision('REQUEST_VERIFICATION')}
-                >
-                  Request Callback Verification
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ok"
-                  disabled={loadingDecision}
-                  onClick={() => handleHumanDecision('APPROVE_PAYMENT')}
-                >
-                  Approve & Release Payment
-                </button>
-              </div>
-            </section>
-          )}
-
-          {/* AUDIT TRAIL */}
-          <section className="card">
-            <div className="card-header">
-              <h2 className="card-title">Signed Compliance Audit Trail (SQLite)</h2>
-              <span className="tag">{cases.length} cases</span>
-            </div>
-            {cases.length === 0 ? (
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
-                No cases triaged yet. Run Stage 1 to start your live audit log.
-              </p>
-            ) : (
-              <table className="audit-table">
-                <thead>
-                  <tr>
-                    <th>Case ID</th>
-                    <th>Title</th>
-                    <th>Fraud Prob</th>
-                    <th>Status / Human Sign-off</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cases.map((c) => (
-                    <tr
-                      key={c.id}
-                      style={{ cursor: 'pointer' }}
-                      onClick={() => setActiveCase(c)}
-                    >
-                      <td>
-                        <code>{c.id}</code>
-                      </td>
-                      <td>{c.case_title}</td>
-                      <td>
-                        {c.triage
-                          ? `${(c.triage.is_fraud_or_tampered.probability * 100).toFixed(0)}%`
-                          : '—'}
-                      </td>
-                      <td>
-                        <strong>{c.human_decision || c.status}</strong>
-                        {c.analyst_name ? ` (${c.analyst_name})` : ''}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        </div>
+        </main>
       </div>
     </div>
   )

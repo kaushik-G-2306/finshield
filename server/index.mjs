@@ -19,6 +19,7 @@ const MODEL_IDS = {
   frontier_deep: 'gemini-4-carbon',
   frontier_fast: 'gemini-4-neon',
   fast_workhorse: 'gemini-4-hydrogen',
+  text_fast_lite: 'gemini-3.5-flash-lite',
   decisions: 'gemini-decision-1',
   antigravity_agent: 'antigravity-preview-09-2026',
 }
@@ -253,57 +254,67 @@ async function runSandboxRiskAudit({ caseTitle, contextNote, csvContent, triageS
   const t0 = Date.now()
 
   const prompt =
-    `You are executing a quantitative financial fraud & risk audit for case '${caseTitle}'.\n` +
-    `Context note: ${contextNote}\n` +
-    `Stage 1 Decisions API triage summary: ${JSON.stringify(triageSummary)}\n\n` +
-    'Save the following transaction ledger CSV to `ledger.csv`, write and run a Python script ' +
-    'inside the sandbox to compute exact deterministic fraud metrics (do NOT estimate math in prose):\n' +
-    '1. Total transactions and total volume.\n' +
-    '2. Velocity bursts (transactions occurring within 10 minutes of each other on the same account).\n' +
-    '3. Structuring / split-payment flags (multiple transfers just below $10,000 or ₹50,000 thresholds).\n' +
-    '4. Duplicate reference/UTR IDs or identical repeated amounts to the same beneficiary.\n' +
-    '5. Exact Exposure-at-Risk (sum of all flagged suspicious transactions) and Z-score of the max burst.\n\n' +
-    'Print a clean summary table and final JSON block of the verified numbers.\n\n' +
+    `Run one fast Python script in the sandbox to audit fraud metrics for case '${caseTitle}'.\n` +
+    `Note: ${contextNote}\n` +
+    `Decisions API summary: ${JSON.stringify(triageSummary)}\n\n` +
+    'Write `ledger.csv` and run ONE concise Python script (stdlib `csv` + `datetime` + `statistics`, no pip installs) computing:\n' +
+    '1. Total transactions & volume\n' +
+    '2. Velocity burst (txns within 10 min on same account)\n' +
+    '3. Structuring flags (repeated transfers just under $10,000)\n' +
+    '4. Duplicate reference_ids & beneficiary account changes\n' +
+    '5. Exact Exposure-at-Risk ($)\n' +
+    'Print the short verified summary + JSON block immediately.\n\n' +
     `--- BEGIN ledger.csv ---\n${csvContent}\n--- END ledger.csv ---`
 
-  let run
-  if (betaClient.interactions && typeof betaClient.interactions.create === 'function') {
-    run = await betaClient.interactions.create({
+  async function invokeAgent(modelId) {
+    const payload = {
       agent: MODEL_IDS.antigravity_agent,
       environment: 'remote',
       agent_config: {
         type: 'antigravity',
-        model: MODEL_IDS.fast_workhorse,
+        model: modelId,
         max_total_tokens: 100000,
       },
       input: prompt,
-    })
-  } else {
+    }
+    if (betaClient.interactions && typeof betaClient.interactions.create === 'function') {
+      return await betaClient.interactions.create(payload)
+    }
     const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey,
       },
-      body: JSON.stringify({
-        agent: MODEL_IDS.antigravity_agent,
-        environment: 'remote',
-        agent_config: {
-          type: 'antigravity',
-          model: MODEL_IDS.fast_workhorse,
-          max_total_tokens: 100000,
-        },
-        input: prompt,
-      }),
+      body: JSON.stringify(payload),
     })
     const body = await resp.json()
     if (!resp.ok) throw new Error(body?.error?.message || JSON.stringify(body))
-    run = body
+    return body
+  }
+
+  let run
+  let usedModel = MODEL_IDS.fast_workhorse
+  try {
+    run = await invokeAgent(MODEL_IDS.fast_workhorse)
+  } catch (err) {
+    const msg = String(err?.message || '')
+    if (msg.includes('503') || msg.includes('high demand') || msg.includes('429')) {
+      await new Promise((r) => setTimeout(r, 2000))
+      try {
+        run = await invokeAgent(MODEL_IDS.fast_workhorse)
+      } catch {
+        usedModel = MODEL_IDS.frontier_fast
+        run = await invokeAgent(MODEL_IDS.frontier_fast)
+      }
+    } else {
+      throw err
+    }
   }
 
   return {
     agent: MODEL_IDS.antigravity_agent,
-    model: MODEL_IDS.fast_workhorse,
+    model: usedModel,
     environment_id: run.environment_id || run.environmentId || null,
     interaction_id: run.id || null,
     latency_ms: Date.now() - t0,
@@ -325,31 +336,54 @@ async function runNeonRiskBrief({ caseTitle, contextNote, triageSummary, sandbox
     '3. **Visual / Behavioral Signals** (tie back to the Decisions API rubric scores).\n' +
     '4. **Proposed Automated Guardrail Rule** (a 5-line SQL or Python velocity/structuring rule the ops team can deploy).'
 
-  let response
-  if (client.interactions && typeof client.interactions.create === 'function') {
-    response = await client.interactions.create({
-      model: MODEL_IDS.frontier_fast,
+  async function callModel(modelId, useThinking = true) {
+    const bodyPayload = {
+      model: modelId,
       input: prompt,
-      generation_config: { thinking_level: 'high' },
-    })
-  } else {
+      ...(useThinking ? { generation_config: { thinking_level: 'high' } } : {}),
+    }
+    if (client.interactions && typeof client.interactions.create === 'function') {
+      return await client.interactions.create(bodyPayload)
+    }
     const resp = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey,
       },
-      body: JSON.stringify({
-        model: MODEL_IDS.frontier_fast,
-        input: prompt,
-        generation_config: { thinking_level: 'high' },
-      }),
+      body: JSON.stringify(bodyPayload),
     })
     const body = await resp.json()
     if (!resp.ok) throw new Error(body?.error?.message || JSON.stringify(body))
-    response = body
+    return body
   }
-  return extractOutputText(response)
+
+  const attempts = [
+    { model: MODEL_IDS.frontier_fast, thinking: true },
+    { model: MODEL_IDS.fast_workhorse, thinking: true },
+    { model: MODEL_IDS.text_fast_lite, thinking: false },
+  ]
+  let lastErr = null
+  for (let i = 0; i < attempts.length; i++) {
+    const { model, thinking } = attempts[i]
+    try {
+      const response = await callModel(model, thinking)
+      const text = extractOutputText(response)
+      if (i === 0) return text
+      return `*[Generated via ${model} — primary model returned temporary tier/demand limit]*\n\n` + text
+    } catch (err) {
+      lastErr = err
+      const msg = String(err?.message || '')
+      const isRetryable =
+        msg.includes('429') ||
+        msg.includes('503') ||
+        msg.includes('Free Tier') ||
+        msg.includes('high demand') ||
+        msg.includes('quota')
+      if (!isRetryable || i === attempts.length - 1) throw err
+    }
+  }
+  throw lastErr
 }
 
 const app = express()
@@ -530,6 +564,8 @@ app.get('/api/cases', (_req, res) => {
 })
 
 const PORT = Number(process.env.PORT || 8000)
-app.listen(PORT, '127.0.0.1', () => {
+const httpServer = app.listen(PORT, '127.0.0.1', () => {
   console.log(`FinShield Gemini 4 server running on http://127.0.0.1:${PORT}`)
 })
+httpServer.requestTimeout = 300000
+httpServer.headersTimeout = 305000
