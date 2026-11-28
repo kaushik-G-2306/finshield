@@ -1,6 +1,7 @@
 # FinShield — Gemini 4 Fraud & Risk Triage Dashboard
 
-> **Live Demo (Google Cloud Run):** https://finshield-959087761074.us-central1.run.app
+> **Live Demo (Google Cloud Run):** https://finshield-959087761074.us-central1.run.app  
+> **Demo Video (YouTube):** https://youtu.be/qqnKYbhTa-s
 
 Built for the **Finance** track (*Automated risk modeling, fraud detection, and autonomous banking agents*).
 
