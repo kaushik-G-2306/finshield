@@ -1,14 +1,14 @@
 # FinShield — Gemini 4 Fraud & Risk Triage Dashboard
 
-> **Live Demo (Google Cloud Run):** https://finshield-959087761074.us-central1.run.app  
-> **Demo Video (YouTube):** https://youtu.be/WMftlJoPR5s
+> **Demo Video (YouTube):** https://youtu.be/WMftlJoPR5s  
+> *(Note: the original buildathon Google Cloud Run demo URL has been retired after the event account was removed.)*
 
 Built for the **Finance** track (*Automated risk modeling, fraud detection, and autonomous banking agents*).
 
-## Architecture (Gemini 4 Stack)
-1. **Stage 1 — Gemini Decisions API (`gemini-decision-1`, `v1beta`):** Calibrated ~200ms multimodal triage on payment proofs/invoices + context notes with zero output tokens.
-2. **Stage 2 — Antigravity Managed Agent (`antigravity-preview-09-2026`):** Runs real Python anomaly, velocity-burst, structuring, and duplicate-UTR math inside a remote Google-hosted Linux sandbox.
-3. **Stage 3 — Gemini 4 Neon (`gemini-4-neon`, `thinking_level="high"`):** Synthesizes calibrated probabilities + verified sandbox math into an executive Analyst Risk Brief and SQL/Python guardrail rule (with automatic fallback on quota/demand spikes).
+## Architecture (Free-Tier Default + Opt-In Paid Gemini 4 Stack)
+1. **Stage 1 — Gemini Decisions API (`gemini-decision-1`, `v1beta`):** Calibrated multimodal triage on payment proofs/invoices + context notes with zero output tokens (free-tier eligible via Google AI Studio).
+2. **Stage 2 — Deterministic Local Ledger Audit (default, `$0`, instant):** Runs exact velocity-burst, structuring (`$9,000–$9,999.99`), duplicate-UTR, beneficiary account-change, and Exposure-at-Risk math directly in `server/localAudit.mjs`. Set `USE_REMOTE_SANDBOX=true` (paid key required) to run the Antigravity Managed Agent (`antigravity-preview-09-2026`) in a remote Google-hosted Linux sandbox instead.
+3. **Stage 3 — Analyst Risk Brief (`gemini-4-hydrogen` → `gemini-3.5-flash-lite` by default):** Synthesizes calibrated probabilities + verified ledger math into an executive Analyst Risk Brief and SQL/Python guardrail rule using free-tier-eligible models first. Set `USE_PAID_MODELS=true` to prioritize `gemini-4-neon` (`thinking_level="high"`).
 4. **Stage 4 — Human-in-the-Loop Financial Gate:** Decision controls stay locked while audits run; explicit analyst sign-off (`HOLD_AND_ESCALATE`, `REQUEST_VERIFICATION`, `APPROVE_PAYMENT`) is persisted in SQLite.
 
 ## Quickstart (Requires Node.js v22.5+ / v24+)
@@ -19,7 +19,9 @@ git clone https://github.com/kaushik-G-2306/finshield.git
 cd finshield
 cp backend/.env.example backend/.env
 ```
-Open `backend/.env` and add your Google AI Studio key (`GEMINI_API_KEY=...` from https://aistudio.google.com/apikey).
+Open `backend/.env` and replace `GEMINI_API_KEY` with your **personal** Google AI Studio key from https://aistudio.google.com/apikey. (The server loads `backend/.env` and falls back to root `.env`.)
+
+> **Privacy note:** On the Google AI Studio Free Tier, uploaded content may be used by Google to improve its models. Use synthetic/sample files from `sample_data/` for testing.
 
 ### 2. Run the API Server (Terminal 1)
 ```bash

@@ -9,12 +9,17 @@ import cors from 'cors'
 import multer from 'multer'
 import dotenv from 'dotenv'
 import { GoogleGenAI } from '@google/genai'
+import { runLocalLedgerAudit } from './localAudit.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const SAMPLE_DIR = path.resolve(__dirname, '../backend/sample_data')
+const SAMPLE_DIR = path.resolve(__dirname, '../sample_data')
 const FRONTEND_DIST = path.resolve(__dirname, '../frontend/dist')
 
 dotenv.config({ path: path.resolve(__dirname, '../backend/.env') })
+dotenv.config({ path: path.resolve(__dirname, '../.env') })
+
+const USE_REMOTE_SANDBOX = String(process.env.USE_REMOTE_SANDBOX || 'false').toLowerCase() === 'true'
+const USE_PAID_MODELS = String(process.env.USE_PAID_MODELS || 'false').toLowerCase() === 'true'
 
 const MODEL_IDS = {
   frontier_deep: 'gemini-4-carbon',
@@ -78,6 +83,36 @@ db.exec(`
 
 function hasApiKey() {
   return Boolean((process.env.GEMINI_API_KEY || '').trim())
+}
+
+function getBriefModelAttempts() {
+  if (USE_PAID_MODELS) {
+    return [
+      { model: MODEL_IDS.frontier_fast, thinking: true },
+      { model: MODEL_IDS.fast_workhorse, thinking: true },
+      { model: MODEL_IDS.text_fast_lite, thinking: false },
+    ]
+  }
+  return [
+    { model: MODEL_IDS.fast_workhorse, thinking: true },
+    { model: MODEL_IDS.text_fast_lite, thinking: false },
+  ]
+}
+
+function formatApiError(prefix, err) {
+  const msg = String(err?.message || err || 'Unknown error')
+  const lower = msg.toLowerCase()
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('api key expired') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated') ||
+    msg.includes('401')
+  ) {
+    return `${prefix}: Invalid, expired, or revoked GEMINI_API_KEY. Create a fresh key at https://aistudio.google.com/apikey and update finshield/backend/.env. (${msg})`
+  }
+  return `${prefix}: ${msg}`
 }
 
 function getClients() {
@@ -256,6 +291,10 @@ async function runDecisionsTriage({ contextNote, imageBytes, imageMimeType, imag
 }
 
 async function runSandboxRiskAudit({ caseTitle, contextNote, csvContent, triageSummary }) {
+  if (!USE_REMOTE_SANDBOX) {
+    return runLocalLedgerAudit({ caseTitle, csvContent })
+  }
+
   const { betaClient, apiKey } = getClients()
   const t0 = Date.now()
 
@@ -364,11 +403,7 @@ async function runNeonRiskBrief({ caseTitle, contextNote, triageSummary, sandbox
     return body
   }
 
-  const attempts = [
-    { model: MODEL_IDS.frontier_fast, thinking: true },
-    { model: MODEL_IDS.fast_workhorse, thinking: true },
-    { model: MODEL_IDS.text_fast_lite, thinking: false },
-  ]
+  const attempts = getBriefModelAttempts()
   let lastErr = null
   for (let i = 0; i < attempts.length; i++) {
     const { model, thinking } = attempts[i]
@@ -380,12 +415,19 @@ async function runNeonRiskBrief({ caseTitle, contextNote, triageSummary, sandbox
     } catch (err) {
       lastErr = err
       const msg = String(err?.message || '')
+      const lower = msg.toLowerCase()
       const isRetryable =
         msg.includes('429') ||
         msg.includes('503') ||
-        msg.includes('Free Tier') ||
-        msg.includes('high demand') ||
-        msg.includes('quota')
+        msg.includes('403') ||
+        msg.includes('404') ||
+        lower.includes('free tier') ||
+        lower.includes('high demand') ||
+        lower.includes('quota') ||
+        lower.includes('billing') ||
+        lower.includes('permission') ||
+        lower.includes('not found') ||
+        lower.includes('limit')
       if (!isRetryable || i === attempts.length - 1) throw err
     }
   }
@@ -402,6 +444,8 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     api_key_configured: hasApiKey(),
+    sandbox_mode: USE_REMOTE_SANDBOX ? 'remote_agent' : 'local_deterministic',
+    brief_models: getBriefModelAttempts().map((a) => a.model),
     models: MODEL_IDS,
   })
 })
@@ -497,7 +541,7 @@ app.post(
       const saved = rowToCase(db.prepare('SELECT * FROM cases WHERE id = ?').get(caseId))
       res.json({ case: saved })
     } catch (err) {
-      res.status(502).json({ detail: `Gemini Decisions API error: ${err.message}` })
+      res.status(502).json({ detail: formatApiError('Gemini Decisions API error', err) })
     }
   }
 )
@@ -534,7 +578,7 @@ app.post('/api/cases/:caseId/sandbox-audit', async (req, res) => {
     const updated = rowToCase(db.prepare('SELECT * FROM cases WHERE id = ?').get(row.id))
     res.json({ case: updated })
   } catch (err) {
-    res.status(502).json({ detail: `Gemini Sandbox/Neon error: ${err.message}` })
+    res.status(502).json({ detail: formatApiError('Gemini Sandbox/Brief error', err) })
   }
 })
 

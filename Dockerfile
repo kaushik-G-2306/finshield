@@ -16,7 +16,7 @@ ENV HOST=0.0.0.0
 COPY server/package.json server/package-lock.json ./server/
 RUN cd server && npm ci --omit=dev
 
-COPY server/index.mjs ./server/index.mjs
+COPY server/index.mjs server/localAudit.mjs ./server/
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 COPY sample_data ./sample_data
 
