@@ -435,10 +435,83 @@ async function runNeonRiskBrief({ caseTitle, contextNote, triageSummary, sandbox
 }
 
 const app = express()
-const upload = multer({ storage: multer.memoryStorage() })
+// Respect X-Forwarded-For behind Render / Cloud Run reverse proxies
+app.set('trust proxy', 1)
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+})
+
+const RATE_LIMIT_WINDOW_MS = Math.max(60_000, Number(process.env.RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000))
+const RATE_LIMIT_MAX_AI = Math.max(1, Number(process.env.RATE_LIMIT_MAX_AI || 10))
+const RATE_LIMIT_MAX_WRITES = Math.max(1, Number(process.env.RATE_LIMIT_MAX_WRITES || 30))
+const RATE_LIMIT_MAX_GLOBAL_AI_DAILY = Math.max(
+  1,
+  Number(process.env.RATE_LIMIT_MAX_GLOBAL_AI_DAILY || 100)
+)
+const DAY_MS = 24 * 60 * 60 * 1000
+
+const rateBuckets = new Map()
+let globalAiHits = []
+
+function createRateLimiter({ name, max, windowMs, includeGlobalDailyCap = false }) {
+  return (req, res, next) => {
+    const now = Date.now()
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown'
+    const key = `${name}:${clientIp}`
+
+    const recent = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs)
+    if (recent.length >= max) {
+      const retryAfterSec = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000))
+      res.set('Retry-After', String(retryAfterSec))
+      return res.status(429).json({
+        detail: `Rate limit reached (${max} requests per ${Math.round(windowMs / 60_000)} min). Please wait ${retryAfterSec}s and try again.`,
+      })
+    }
+
+    if (includeGlobalDailyCap) {
+      globalAiHits = globalAiHits.filter((ts) => now - ts < DAY_MS)
+      if (globalAiHits.length >= RATE_LIMIT_MAX_GLOBAL_AI_DAILY) {
+        const retryAfterSec = Math.max(1, Math.ceil((globalAiHits[0] + DAY_MS - now) / 1000))
+        res.set('Retry-After', String(retryAfterSec))
+        return res.status(429).json({
+          detail: 'Daily demo quota reached to protect the API key. Please try again later.',
+        })
+      }
+      globalAiHits.push(now)
+    }
+
+    recent.push(now)
+    rateBuckets.set(key, recent)
+    next()
+  }
+}
+
+setInterval(() => {
+  const now = Date.now()
+  for (const [key, timestamps] of rateBuckets.entries()) {
+    const active = timestamps.filter((ts) => now - ts < RATE_LIMIT_WINDOW_MS)
+    if (active.length === 0) rateBuckets.delete(key)
+    else rateBuckets.set(key, active)
+  }
+  globalAiHits = globalAiHits.filter((ts) => now - ts < DAY_MS)
+}, 5 * 60 * 1000).unref()
+
+const aiRateLimit = createRateLimiter({
+  name: 'ai',
+  max: RATE_LIMIT_MAX_AI,
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  includeGlobalDailyCap: true,
+})
+const writeRateLimit = createRateLimiter({
+  name: 'write',
+  max: RATE_LIMIT_MAX_WRITES,
+  windowMs: RATE_LIMIT_WINDOW_MS,
+})
 
 app.use(cors())
-app.use(express.json())
+app.use(express.json({ limit: '1mb' }))
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -446,6 +519,11 @@ app.get('/api/health', (_req, res) => {
     api_key_configured: hasApiKey(),
     sandbox_mode: USE_REMOTE_SANDBOX ? 'remote_agent' : 'local_deterministic',
     brief_models: getBriefModelAttempts().map((a) => a.model),
+    rate_limit: {
+      ai_per_ip: RATE_LIMIT_MAX_AI,
+      window_minutes: Math.round(RATE_LIMIT_WINDOW_MS / 60_000),
+      global_ai_daily: RATE_LIMIT_MAX_GLOBAL_AI_DAILY,
+    },
     models: MODEL_IDS,
   })
 })
@@ -464,6 +542,7 @@ app.get('/api/samples/:sampleId/image', (req, res) => {
 
 app.post(
   '/api/triage',
+  aiRateLimit,
   upload.fields([
     { name: 'image', maxCount: 1 },
     { name: 'ledger_csv', maxCount: 1 },
@@ -546,7 +625,7 @@ app.post(
   }
 )
 
-app.post('/api/cases/:caseId/sandbox-audit', async (req, res) => {
+app.post('/api/cases/:caseId/sandbox-audit', aiRateLimit, async (req, res) => {
   if (!hasApiKey()) {
     return res.status(400).json({ detail: 'GEMINI_API_KEY is missing in finshield/backend/.env' })
   }
@@ -582,7 +661,7 @@ app.post('/api/cases/:caseId/sandbox-audit', async (req, res) => {
   }
 })
 
-app.post('/api/cases/:caseId/decide', (req, res) => {
+app.post('/api/cases/:caseId/decide', writeRateLimit, (req, res) => {
   const allowed = new Set(['HOLD_AND_ESCALATE', 'APPROVE_PAYMENT', 'REQUEST_VERIFICATION'])
   const { decision, analyst_name, rationale } = req.body || {}
   if (!allowed.has(decision)) {
@@ -613,12 +692,20 @@ app.get('/api/cases', (_req, res) => {
   res.json({ cases: rows.map(rowToCase) })
 })
 
-app.delete('/api/cases', (_req, res) => {
+app.delete('/api/cases', writeRateLimit, (_req, res) => {
   db.prepare('DELETE FROM cases').run()
   res.json({ cleared: true })
 })
 
-// Serve built React frontend in production (single-container Cloud Run deployment)
+// Clean error responses for upload-size or malformed JSON limits
+app.use((err, _req, res, next) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ detail: 'File too large. Maximum upload size is 5 MB.' })
+  }
+  return next(err)
+})
+
+// Serve built React frontend in production (single-container Cloud Run / Render deployment)
 if (fs.existsSync(FRONTEND_DIST)) {
   app.use(express.static(FRONTEND_DIST))
   app.get('*', (req, res, next) => {

@@ -39,6 +39,14 @@ npm run dev
 
 Open **http://localhost:5173** and upload any receipt + CSV pair from [`sample_data/`](./sample_data/SAMPLE_GUIDE.md) (or your own payment files) to run a live risk audit.
 
+## Deploy to Render (Free Tier, Docker + Rate Limits)
+1. Push this repo to GitHub (already includes [`render.yaml`](./render.yaml) and [`Dockerfile`](./Dockerfile)).
+2. In Render, click **New + → Blueprint**, connect `kaushik-G-2306/finshield`, and review the `finshield` service.
+3. When prompted, paste your personal `GEMINI_API_KEY` (marked `sync: false`, never stored in git).
+4. Click **Apply**. Render builds the single Docker container, checks `/api/health`, and enforces per-IP (`10` AI requests / `15` min) and global daily (`100` AI requests / `24h`) rate limits plus a `5 MB` per-file upload cap.
+
+*(Note: Render's free tier sleeps after 15 minutes of inactivity and `/tmp/finshield_audit.db` resets on restarts.)*
+
 ## Deploy to Google Cloud Run (Single Container)
 ```bash
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com --quiet
