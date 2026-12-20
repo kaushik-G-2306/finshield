@@ -43,7 +43,7 @@ Open **http://localhost:5173** and upload any receipt + CSV pair from [`sample_d
 1. Push this repo to GitHub (already includes [`render.yaml`](./render.yaml) and [`Dockerfile`](./Dockerfile)).
 2. In Render, click **New + → Blueprint**, connect `kaushik-G-2306/finshield`, and review the `finshield` service.
 3. When prompted, paste your personal `GEMINI_API_KEY` (marked `sync: false`, never stored in git).
-4. Click **Apply**. Render builds the single Docker container, checks `/api/health`, and enforces per-IP (`10` AI requests / `15` min) and global daily (`100` AI requests / `24h`) rate limits plus a `5 MB` per-file upload cap.
+4. Click **Apply**. Render builds the single Docker container, checks `/api/health`, and enforces per-IP (`4` AI requests / `15` min = `2` full reviews) and global daily (`20` AI requests / `24h` = `10` full reviews) rate limits plus a `5 MB` per-file upload cap.
 
 *(Note: Render's free tier sleeps after 15 minutes of inactivity and `/tmp/finshield_audit.db` resets on restarts.)*
 

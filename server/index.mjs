@@ -444,11 +444,11 @@ const upload = multer({
 })
 
 const RATE_LIMIT_WINDOW_MS = Math.max(60_000, Number(process.env.RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000))
-const RATE_LIMIT_MAX_AI = Math.max(1, Number(process.env.RATE_LIMIT_MAX_AI || 10))
+const RATE_LIMIT_MAX_AI = Math.max(1, Number(process.env.RATE_LIMIT_MAX_AI || 4))
 const RATE_LIMIT_MAX_WRITES = Math.max(1, Number(process.env.RATE_LIMIT_MAX_WRITES || 30))
 const RATE_LIMIT_MAX_GLOBAL_AI_DAILY = Math.max(
   1,
-  Number(process.env.RATE_LIMIT_MAX_GLOBAL_AI_DAILY || 100)
+  Number(process.env.RATE_LIMIT_MAX_GLOBAL_AI_DAILY || 20)
 )
 const DAY_MS = 24 * 60 * 60 * 1000
 

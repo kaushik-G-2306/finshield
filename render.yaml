@@ -17,10 +17,10 @@ services:
       - key: USE_PAID_MODELS
         value: "false"
       - key: RATE_LIMIT_MAX_AI
-        value: "10"
+        value: "4"
       - key: RATE_LIMIT_WINDOW_MS
         value: "900000"
       - key: RATE_LIMIT_MAX_GLOBAL_AI_DAILY
-        value: "100"
+        value: "20"
       - key: GEMINI_API_KEY
         sync: false
